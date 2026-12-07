@@ -195,7 +195,8 @@ evidence rather than starting builds or tests. Record what could not be proved a
 
 Environment traps that will otherwise produce a false verdict:
 
-- **`cargo test` is intercepted** on this box and submits to iad-ci via `rust-verify`.
+- **`cargo test` is intercepted** on this box and submits `rust-verify` to remote CI
+  (the ardenone-cluster `ci` lane via `/ci-run`; iad-ci is retired).
   Do not fire it off as a casual probe. For a local signal use `cargo build`,
   `cargo nextest run` (runs locally under cgroup limits), or read the last CI run's status
   instead of starting a new one.

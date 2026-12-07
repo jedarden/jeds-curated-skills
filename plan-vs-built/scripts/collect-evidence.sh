@@ -3,8 +3,9 @@
 # so a plan.md can be checked against artifact reality rather than against prose.
 #
 # Read-only with respect to the audited repo: it never builds, never runs tests
-# (`cargo test` here is intercepted and submits to iad-ci -- a "quick check"
-# would fire off remote CI), never mutates a bead store, never touches a cluster.
+# (`cargo test` here is intercepted and submits `rust-verify` to remote CI on the
+# ardenone-cluster `ci` lane -- a "quick check" would fire off remote CI), never
+# mutates a bead store, never touches a cluster.
 #
 # Usage: collect-evidence.sh [repo-path] [--json] [--out <dir>]
 # Exit:  0 snapshot written, 2 usage error / not a git repo.
@@ -267,18 +268,35 @@ fi
 say
 
 # -------------------------------------------------------------------- CI wiring
-say "## CI (Argo WorkflowTemplates referencing this repo)"
+say "## CI (ardenone-cluster \`ci\` lane: vendored templates + ci-generic Sensor)"
+# CI runs on ardenone-cluster Argo Workflows, namespace `ci`. A repo is wired in
+# by a dependency in the one ci-generic Sensor (the catalog) using the vendored
+# argo-ci-templates library under k8s/ardenone-cluster/ci/ -- there is no
+# per-repo template, so the Sensor is the authoritative place to look.
+# iad-ci was retired (unschedulable 2026-11-30, hard stop 2026-12-08); its tree
+# is only searched as a labelled historical fallback and never counts as CI.
 CI_N=0
-if [[ -d "$DC/k8s/iad-ci/argo-workflows" ]]; then
-    hits="$(grep -rli -- "$NAME" "$DC/k8s/iad-ci/argo-workflows" 2>/dev/null | sort -u)"
+CI_LANE_DIR="$DC/k8s/ardenone-cluster/ci"
+CI_SENSOR="$DC/k8s/ardenone-cluster/argo-events/ci-generic-sensor.yml"
+if [[ -d "$CI_LANE_DIR" || -f "$CI_SENSOR" ]]; then
+    hits="$( { grep -rli -- "$NAME" "$CI_LANE_DIR" 2>/dev/null
+               [[ -f "$CI_SENSOR" ]] && grep -li -- "$NAME" "$CI_SENSOR" 2>/dev/null; } | sort -u)"
     if [[ -z "$hits" ]]; then
-        say "  none found -- no Argo CI template mentions '$NAME'"
+        say "  none found -- '$NAME' is not wired into the ardenone-cluster ci lane"
+        say "  (check its row in $DC/docs/spot-exit/ci-move-list.md: NEEDS-PORT / RETIRE)"
     else
         CI_N="$(grep -c . <<< "$hits")"
-        while IFS= read -r h; do say "  $(basename "$h")"; done <<< "$hits"
+        while IFS= read -r h; do say "  ${h#"$DC"/}"; done <<< "$hits"
     fi
 else
-    say "  (argo-workflows dir not found under $DC)"
+    say "  (ardenone-cluster ci lane not found under $DC)"
+fi
+if [[ -d "$DC/k8s/iad-ci/argo-workflows" ]]; then
+    old="$(grep -rli -- "$NAME" "$DC/k8s/iad-ci/argo-workflows" 2>/dev/null | sort -u)"
+    if [[ -n "$old" ]]; then
+        say "  RETIRED iad-ci templates (history only -- not live CI, not counted):"
+        while IFS= read -r h; do say "    $(basename "$h")"; done <<< "$old"
+    fi
 fi
 GHA=0
 if [[ -d .github/workflows ]]; then

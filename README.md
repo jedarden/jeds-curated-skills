@@ -154,7 +154,20 @@ When installed with `scripts/install-hooks.sh`, the local pre-commit hook runs t
 
 ### Push CI
 
-For non-CI-authored pushes to `main`, the Forgejo webhook sensor submits the
+**Status 2026-12-07:** iad-ci, where `skills-validate` ran, is retired
+(unschedulable since 2026-11-30, hard stop 2026-12-08). CI now runs on
+ardenone-cluster's Argo Workflows, namespace `ci` (read-only status:
+`kubectl --server=http://traefik-ardenone-cluster:8001 -n ci get workflows`),
+triggered by Forgejo push webhooks to
+`https://webhooks-ardenone-cluster.ardenone.com/ci-push` through the one
+`ci-generic` Sensor (`declarative-config/k8s/ardenone-cluster/argo-events/ci-generic-sensor.yml`)
+and the vendored `argo-ci-templates` library (`k8s/ardenone-cluster/ci/`).
+This repo's `skills-validate` is **NEEDS-PORT on ardenone-cluster** (move-list
+row 35), tracked by declarat-33d4f455; until it is ported, pushes are not
+validated remotely, so run the local checks below. The description that follows
+is how the retired iad-ci pipeline worked.
+
+For non-CI-authored pushes to `main`, the Forgejo webhook sensor submitted the
 `skills-validate` Argo WorkflowTemplate. It runs `scripts/validate-skills.sh`
 and `scripts/test-script-fixtures.sh`. The `validate-skills` workflow image does
 not include ShellCheck, so that optional lint check reports a skip there. The
@@ -162,11 +175,15 @@ local hook adds `scripts/test-root-scripts.sh`.
 
 ### Scheduled delivery check
 
-The `push-ci-heartbeat` Argo CronWorkflow runs `scripts/check-push-ci.sh` in
-`iad-ci` on schedule `11,41 * * * *` (every 30 minutes). It checks whether the
+Retired with iad-ci: `push-ci-heartbeat` is a proposed RETIRE (move-list
+row 47, awaiting operator approval; the ardenone-cluster lane's health comes
+from `ci-lane-canary`). `scripts/check-push-ci.sh` still queries iad-ci and must
+be retargeted when `skills-validate` is ported (bead `jedscura-881bd6b8`).
+Historically, the `push-ci-heartbeat` Argo CronWorkflow ran
+`scripts/check-push-ci.sh` in `iad-ci` on schedule `11,41 * * * *` (every 30 minutes). It checked whether the
 newest eligible `origin/main` commit has the `iad-ci/skills-validate` Forgejo
 commit status, with a sensor-submitted `skills-validate` workflow as a fallback.
-This heartbeat checks push-to-workflow delivery. The path was verified by
+This heartbeat checked push-to-workflow delivery. The path was verified by
 successful sensor workflow `skills-validate-qk79k` on commit `1956088` and
 scheduled heartbeat `push-ci-heartbeat-1791652260` (2026-10-10).
 
