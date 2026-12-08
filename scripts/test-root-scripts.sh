@@ -65,11 +65,11 @@
 #
 #   check-push-ci.sh push-CI heartbeat (scripts/check-push-ci.sh):
 #     exits 0 when the newest non-CI-authored commit on origin/main carries
-#     the "iad-ci/skills-validate" Forgejo commit status (any state — the
+#     the ported reporter's Forgejo commit status (any state — the
 #     durable evidence that outlives the controller's workflow GC; kubectl
 #     is then never consulted), or as fallback when a sensor-submitted
-#     (generateName exactly "skills-validate-", never the manual "-manual-"
-#     prefix) workflow was created at/after that commit; 1 is the alarm
+#     workflow named "skills-" plus that exact SHA was created at/after the
+#     commit; 1 is the alarm
 #     code (the status API answered with no such status AND no workflow
 #     since the push, or nothing on record); 2 is environmental (bad
 #     usage, no origin/main, kubectl failure, malformed listing, or a
@@ -300,6 +300,7 @@ PUSH_CI_AUTHOR="Fixture Author"
 # Fixture-only stand-in for FORGEJO_TOKEN; the assertions check it reaches
 # curl on stdin and never in argv.
 PUSH_CI_FIXTURE_TOKEN="fixture-token-not-a-credential"
+PUSH_CI_STATUS_CONTEXT="iad-ci/skills-validate" # Historical context retained by the ported reporter.
 
 # Emit a Forgejo commit-status list in the API's response shape (the state
 # is in "status"). Each argument is "context|state"; ids
@@ -320,7 +321,7 @@ write_statuses() {
   printf ']' >>"$out"
 }
 
-# Emit a workflow-listing JSON. Each argument is "name|generateName|timestamp";
+# Emit a workflow-listing JSON. Each argument is "name|timestamp";
 # no arguments yields the empty listing (the heartbeat's total-0 path).
 write_wf_listing() {
   local out="$PUSH_CI_DIR/listing.json" item first=1
@@ -328,11 +329,10 @@ write_wf_listing() {
   for item in "$@"; do
     ((first)) || printf ',' >>"$out"
     first=0
-    local name gen ts
-    IFS='|' read -r name gen ts <<<"$item"
-    printf '{"metadata":{"name":%s,"generateName":%s,"creationTimestamp":%s},"spec":{}}' \
+    local name ts
+    IFS='|' read -r name ts <<<"$item"
+    printf '{"metadata":{"name":%s,"creationTimestamp":%s},"spec":{}}' \
       "$(jq -Rn --arg v "$name" '$v')" \
-      "$(jq -Rn --arg v "$gen" '$v')" \
       "$(jq -Rn --arg v "$ts" '$v')" >>"$out"
   done
   printf ']}' >>"$out"
@@ -374,6 +374,7 @@ new_push_ci_shim() {
   FAKE_REPOS+=("$PUSH_CI_SHIM")
   {
     printf '#!/usr/bin/env bash\n'
+    printf 'printf "%%s\\n" "$@" >"$PUSH_CI_KUBECTL_ARGV"\n'
     printf '[[ -n "${PUSH_CI_KUBECTL_CALLED:-}" ]] && touch "${PUSH_CI_KUBECTL_CALLED}"\n'
     printf 'if [[ -n "${PUSH_CI_KUBECTL_FAIL:-}" ]]; then\n'
     printf '  echo "kubectl shim: intentional failure" >&2\n  exit 1\nfi\n'
@@ -413,6 +414,7 @@ run_push_ci() {
     export SKILLS_CI_FORGEJO_API="http://push-ci-fixture.invalid:1/api/v1"
     export FORGEJO_TOKEN="$PUSH_CI_FIXTURE_TOKEN"
     export PUSH_CI_KUBECTL_CALLED="$PUSH_CI_MARKER"
+    export PUSH_CI_KUBECTL_ARGV="$PUSH_CI_DIR/kubectl.argv"
     export PUSH_CI_STATUSES="$PUSH_CI_DIR/statuses.json"
     export PUSH_CI_CURL_ARGV="$PUSH_CI_DIR/curl.argv"
     export PUSH_CI_CURL_STDIN="$PUSH_CI_DIR/curl.stdin"
@@ -2046,6 +2048,10 @@ test_push_ci_contracts() {
   new_push_ci_fixture
   new_push_ci_shim
   write_statuses # API answers, nothing posted: the listing judges alone
+  local ref_sha sensor_name other_sha
+  ref_sha="$(git -C "$PUSH_CI_DIR/clone" rev-parse HEAD~1)"
+  other_sha="$(git -C "$PUSH_CI_DIR/clone" rev-parse HEAD)"
+  sensor_name="skills-$ref_sha"
 
   # Usage surface.
   expect_exit 0 "--help exits 0" run_push_ci --help
@@ -2057,26 +2063,30 @@ test_push_ci_contracts() {
   # HEAD is authored by "Argo Workflows CI" at 13:00, so the reference is the
   # human commit at 12:00. A 12:30 workflow is OLDER than the tip but newer
   # than the reference — it verifies only if the skip happened.
-  write_wf_listing "skills-validate-abc123|skills-validate-|2026-09-14T12:30:00Z"
+  write_wf_listing "$sensor_name|2026-09-14T12:30:00Z"
   expect_exit 0 "CI-authored tip skipped to its parent (12:30 wf verifies against 12:00 ref)" \
     run_push_ci
+  expect_ok "fallback queries the ported ci namespace" \
+    grep -qx 'ci' "$PUSH_CI_DIR/kubectl.argv"
+  expect_ok "fallback selects only this pipeline" \
+    grep -qx 'ci.ardenone.com/pipeline=jeds-curated-skills-ci' "$PUSH_CI_DIR/kubectl.argv"
 
-  # Manual runs must not count: only generateName exactly "skills-validate-"
-  # proves the webhook path; a newer "skills-validate-manual-" run plus an
-  # older sensor run must still fail.
+  # A newer manual run or a workflow for a different pushed SHA cannot
+  # verify this reference commit.
   write_wf_listing \
-    "skills-validate-old|skills-validate-|2026-09-14T11:00:00Z" \
-    "skills-validate-manual-new|skills-validate-manual-|2026-09-14T14:00:00Z"
+    "$sensor_name|2026-09-14T11:00:00Z" \
+    "skills-manual-new|2026-09-14T14:00:00Z" \
+    "skills-$other_sha|2026-09-14T14:00:00Z"
   expect_exit 1 "manual run is not mistaken for a sensor delivery" run_push_ci
 
-  # Heartbeat OK: sensor workflow newer than the reference commit, stamped
+  # Heartbeat OK: exact-SHA workflow newer than the reference commit, stamped
   # with fractional seconds (the API server occasionally emits them — the
   # parse must strip, not choke).
-  write_wf_listing "skills-validate-fract|skills-validate-|2026-09-14T12:30:00.123456Z"
+  write_wf_listing "$sensor_name|2026-09-14T12:30:00.123456Z"
   expect_exit 0 "sensor workflow at/after reference commit → 0" run_push_ci
 
-  # Heartbeat FAIL: newest sensor workflow predates the reference push.
-  write_wf_listing "skills-validate-stale|skills-validate-|2026-09-14T11:30:00Z"
+  # Heartbeat FAIL: exact-SHA workflow predates the reference push.
+  write_wf_listing "$sensor_name|2026-09-14T11:30:00Z"
   expect_exit 1 "no workflow since the reference push → 1 (the alarm code)" run_push_ci
 
   # Nothing on record at all: the empty listing collapses under command
@@ -2086,23 +2096,21 @@ test_push_ci_contracts() {
   expect_exit 1 "zero sensor workflows on record → 1 (not an unbound-variable crash)" run_push_ci
 
   # Environmental failures are 2, never the alarm code.
-  write_wf_listing "skills-validate-abc123|skills-validate-|2026-09-14T12:30:00Z"
+  write_wf_listing "$sensor_name|2026-09-14T12:30:00Z"
   PUSH_CI_KUBECTL_FAIL=1 expect_exit 2 "kubectl failure → 2 (environmental)" run_push_ci
   unset PUSH_CI_KUBECTL_FAIL # must not leak into the assertions below
   printf '{"kind":"Workflow","spec":{}}' >"$PUSH_CI_DIR/listing.json" # no .items
   expect_exit 2 "malformed listing → 2 (environmental)" run_push_ci
 
-  # Durable evidence: the iad-ci/skills-validate commit status on the
+  # Durable evidence: the ported reporter's commit status on the
   # reference commit (the human "base" commit under the CI-authored tip)
   # verifies even when the controller has already deleted every workflow —
   # the 2026-10 false alarm — and kubectl is never consulted.
-  local ref_sha
-  ref_sha="$(git -C "$PUSH_CI_DIR/clone" rev-parse HEAD~1)"
   write_wf_listing
-  write_statuses "iad-ci/skills-validate|pending" "iad-ci/skills-validate|success"
+  write_statuses "$PUSH_CI_STATUS_CONTEXT|pending" "$PUSH_CI_STATUS_CONTEXT|success"
   expect_exit 0 "commit status on the reference commit → 0 with zero workflows on record" run_push_ci
   expect_ok "newest status's state is reported (success, not pending/unknown)" \
-    push_ci_output_has 'iad-ci/skills-validate on [0-9a-f]*: success$'
+    push_ci_output_has "$PUSH_CI_STATUS_CONTEXT on [0-9a-f]*: success$"
   expect_ok "status lookup asked for the reference commit's full SHA" \
     grep -q "/commits/$ref_sha/statuses" "$PUSH_CI_DIR/curl.argv"
   expect_ok "status hit never consulted kubectl" test ! -e "$PUSH_CI_DIR/.kubectl-called"
@@ -2113,7 +2121,7 @@ test_push_ci_contracts() {
 
   # Any state proves delivery: a red validation is the suites' verdict, not
   # a dead webhook path.
-  write_statuses "iad-ci/skills-validate|failure"
+  write_statuses "$PUSH_CI_STATUS_CONTEXT|failure"
   expect_exit 0 "failure-state commit status still proves delivery → 0" run_push_ci
 
   # Another context (e.g. a different CI) is not this path's evidence.
@@ -2127,10 +2135,10 @@ test_push_ci_contracts() {
   unset PUSH_CI_CURL_FAIL PUSH_CI_CURL_CODE
   printf '{"message":"not a list"}' >"$PUSH_CI_DIR/statuses.json"
   expect_exit 2 "malformed status list + no workflow → 2 (not the alarm)" run_push_ci
-  write_wf_listing "skills-validate-live|skills-validate-|2026-09-14T12:30:00Z"
+  write_wf_listing "$sensor_name|2026-09-14T12:30:00Z"
   PUSH_CI_CURL_FAIL=1 expect_exit 0 "status API unreachable + live sensor workflow → 0 (fallback)" run_push_ci
   unset PUSH_CI_CURL_FAIL PUSH_CI_CURL_CODE
-  write_wf_listing "skills-validate-stale|skills-validate-|2026-09-14T11:30:00Z"
+  write_wf_listing "$sensor_name|2026-09-14T11:30:00Z"
   PUSH_CI_CURL_FAIL=1 expect_exit 2 "status API unreachable + stale workflow → 2 (not the alarm)" run_push_ci
   unset PUSH_CI_CURL_FAIL PUSH_CI_CURL_CODE
   write_statuses # back to "API answered, nothing posted"
@@ -2146,7 +2154,7 @@ test_push_ci_contracts() {
   # kubectl at all.
   push_ci_commit "just-now" "$PUSH_CI_AUTHOR" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   git -C "$PUSH_CI_DIR/clone" push -q origin main
-  write_wf_listing "skills-validate-abc123|skills-validate-|2026-09-14T12:30:00Z"
+  write_wf_listing "$sensor_name|2026-09-14T12:30:00Z"
   expect_exit 3 "push younger than the grace window → 3" run_push_ci --grace-minutes 60
   expect_ok "grace-window run never consulted kubectl" \
     test ! -e "$PUSH_CI_DIR/.kubectl-called"

@@ -13,13 +13,12 @@
 # blackout. This script turns the README's claim into a checked invariant:
 #
 #   The newest pushable commit on origin/main must carry the
-#   "iad-ci/skills-validate" Forgejo commit status, which only a
-#   sensor-submitted skills-validate run posts. Fallback: a skills-validate
-#   workflow submitted by the sensor still exists in iad-ci, created at or
-#   after that commit's committer date.
+#   skills-validation Forgejo commit status, which only a sensor-submitted
+#   run posts. Fallback: the workflow named for that exact SHA still exists
+#   in the ardenone-cluster ci namespace.
 #
 # Why the commit status is the primary evidence (2026-10-10, declarative-
-# config bead declarat-485a01f6): the iad-ci controller's retentionPolicy
+# config bead declarat-485a01f6): the former controller's retentionPolicy
 # count cap (completed/failed 20) deletes terminal workflows within about an
 # hour whatever the template's 7-day TTL, so judging by the live workflow
 # alone failed 334 of 336 scheduled runs in a week while every push was
@@ -30,23 +29,14 @@
 # the skills verdict, reported here but not judged.
 #
 # Matching rules:
-#   - Commit status: context exactly "iad-ci/skills-validate" on the
+#   - Commit status: the context posted by the ported WorkflowTemplate on the
 #     reference commit's full SHA. Manual runs post no status (they have no
 #     commit-sha), so they cannot silence this check.
-#   - Fallback workflow: only generateName exactly "skills-validate-" counts.
-#     The sensor's trigger template uses that generateName; a manual run
-#     ("skills-validate-manual-...") proves the template works but says
-#     nothing about the webhook path, so it must not silence this check.
-#     (No other sensor in declarative-config submits that generateName, so
-#     the name identifies this repo's webhook path unambiguously.)
-#   - The workflow does not carry the pushed SHA (the sensor passes only
-#     git-repo and branch), so matching is by time: the workflow must have
-#     been created at or after the reference commit's committer date. Any
-#     workflow created after that date proves the path delivered *a* push
-#     event; for a single-writer repo that is the push of the reference
-#     commit itself. This assumes both clocks are sane — the committer's
-#     and the Kubernetes API server's are NTP-synced across the fleet; the
-#     grace window covers webhook delivery latency, not skew.
+#   - Fallback workflow: the sensor submits metadata.name "skills-" plus
+#     the full pushed SHA. Require that exact name and a creation time at or
+#     after the reference commit's committer date; manual and other-SHA runs
+#     cannot silence this check. The grace window covers delivery latency,
+#     not clock skew.
 #   - The reference commit skips the tip while its author is "Argo Workflows
 #     CI", mirroring the sensor's own filter
 #     (body.head_commit.author.name != "Argo Workflows CI"): those pushes get
@@ -61,8 +51,8 @@
 #                      the webhook is delivered asynchronously.
 #
 # Environment:
-#   SKILLS_CI_KUBECTL_SERVER  kubectl --server endpoint for iad-ci
-#                             (default: http://traefik-iad-ci:8001 — the
+#   SKILLS_CI_KUBECTL_SERVER  kubectl --server endpoint for ardenone-cluster
+#                             (default: http://traefik-ardenone-cluster:8001 — the
 #                             credential-free read-only proxy)
 #   SKILLS_CI_FORGEJO_API     Forgejo API base (default
 #                             https://git.ardenone.com/api/v1)
@@ -74,11 +64,11 @@
 #                             stdin, never in argv, and is never printed.
 #
 # Exit codes:
-#   0  Verified — the reference commit carries the iad-ci/skills-validate
-#      status, or (fallback) a sensor-submitted skills-validate workflow was
+#   0  Verified — the reference commit carries the skills-validation
+#      status, or (fallback) its sensor-submitted workflow was
 #      created at or after its committer date
 #   1  Heartbeat FAILURE — the reference push is older than the grace window,
-#      the status API answered with no iad-ci/skills-validate status for it,
+#      the status API answered with no skills-validation status for it,
 #      and no matching workflow exists; the push-triggered CI path is dead
 #      and pushes are landing unvalidated. Alert (file a bead / fail the
 #      timer unit) on this code and no other.
@@ -90,9 +80,8 @@
 #      workflow may still be in flight. Re-run later; not an alarm.
 #
 # Cost note: the status lookup is one API call. The fallback runs only when
-# it finds nothing: the credential-free proxy has no server-side name filter
-# and skills-validate workflows carry no template label, so it lists every
-# workflow object in the namespace and filters client-side.
+# it finds nothing. It selects this pipeline's workflows server-side, then
+# checks the exact SHA-bearing name client-side.
 #
 # Deliberately NOT part of the pre-commit hook or the skills-validate
 # template itself: it needs network and the cluster, and wiring the check
@@ -106,20 +95,18 @@ YELLOW='\033[0;33m'
 NC='\033[0m'
 
 GRACE_MINUTES=15
-KUBECTL_SERVER="${SKILLS_CI_KUBECTL_SERVER:-http://traefik-iad-ci:8001}"
+KUBECTL_SERVER="${SKILLS_CI_KUBECTL_SERVER:-http://traefik-ardenone-cluster:8001}"
 # The sensor drops pushes whose head commit author is this name (see the
-# jeds-curated-skills-sensor.yml filter) — they never get a workflow.
+# ci-generic-sensor.yml filter) — they never get a workflow.
 CI_AUTHOR="Argo Workflows CI"
-# Exact generateName the sensor's trigger template submits under. Prefix-
-# matching would let the manual "skills-validate-manual-" runs through.
-SENSOR_GENERATE_NAME="skills-validate-"
+# The ported sensor appends the full pushed SHA to metadata.name.
+SENSOR_WORKFLOW_NAME_PREFIX="skills-"
 # How far down origin/main to walk looking for a non-CI-authored tip.
 LOG_WALK_LIMIT=50
 FORGEJO_API="${SKILLS_CI_FORGEJO_API:-https://git.ardenone.com/api/v1}"
 FORGEJO_REPO="${SKILLS_CI_FORGEJO_REPO:-jedarden/jeds-curated-skills}"
-# The context skills-validate's report-delivery/report-status steps post
-# (declarative-config k8s/iad-ci/argo-workflows/skills-validate-workflowtemplate.yml).
-STATUS_CONTEXT="iad-ci/skills-validate"
+# Context from declarative-config k8s/ardenone-cluster/ci/jeds-curated-skills-ci-workflowtemplate.yml.
+STATUS_CONTEXT="iad-ci/skills-validate" # Historical context retained by the ported reporter.
 
 usage() {
   # Print the leading comment block: every "#" line after the shebang, up
@@ -285,32 +272,28 @@ else
   echo -e "${YELLOW}Commit-status lookup unavailable (curl exit $status_rc, HTTP ${status_code:-none}); checking live workflows.${NC}"
 fi
 
-# --- fallback: query iad-ci for a live sensor-submitted workflow --------------
+# --- fallback: query ardenone-cluster ci for the exact push workflow ----------
 
-# The proxy offers no server-side name filter and these workflows carry no
-# template label (workflows.argoproj.io/workflow-template is absent repo-wide,
-# see CLAUDE.md's known issue), so pull the namespace and filter client-side.
+# The proxy offers no server-side name filter. The sensor sets a pipeline
+# label, so limit the listing before matching the exact workflow name.
 wf_tmp="$work_tmp/workflows.json"
-# --request-timeout bounds the whole listing (the full namespace scan takes
-# ~3.5 minutes against the live proxy) so a hung proxy cannot hang a timer
-# unit until systemd gives up.
-if ! kubectl --server="$KUBECTL_SERVER" --request-timeout=600s get workflows \
-    -n argo-workflows --chunk-size 500 -o json >"$wf_tmp"; then
+# --request-timeout bounds the listing so a hung proxy cannot hang a timer.
+if ! kubectl --server="$KUBECTL_SERVER" --request-timeout=60s get workflows \
+    -n ci -l ci.ardenone.com/pipeline=jeds-curated-skills-ci -o json >"$wf_tmp"; then
   echo -e "${RED}Error: kubectl query against $KUBECTL_SERVER failed — cannot judge${NC}" >&2
   exit 2
 fi
 
-# Last (newest) sensor-submitted workflow as three lines: name, ISO time,
-# epoch; plus a fourth line with the total count of sensor-submitted runs.
+# Exact sensor-submitted workflow as name, ISO time, epoch, plus a count.
 # fromdateiso8601 accepts exactly the RFC3339 "Z" shape the API server
 # emits; fractional seconds (which the API server occasionally stamps)
 # would break both the parse and the string sort, so they are stripped
 # first. Captured with error handling on purpose: a jq failure must be
 # environmental (exit 2), not a fall-through into an empty array that a
 # later unbound-variable death would report as exit 1 — a heartbeat alarm.
-wf_data="$(jq -r --arg gen "$SENSOR_GENERATE_NAME" '
+wf_data="$(jq -r --arg name "${SENSOR_WORKFLOW_NAME_PREFIX}${ref_sha}" '
   [.items[]
-   | select((.metadata.generateName // "") == $gen)
+   | select((.metadata.name // "") == $name)
    | {name: .metadata.name,
       created: (.metadata.creationTimestamp | sub("\\.[0-9]+Z$"; "Z"))}]
   | sort_by(.created | fromdateiso8601)
@@ -345,12 +328,12 @@ not_judgeable() {
 
 if (( wf_total == 0 )); then
   [[ "$status_lookup" == ok ]] || not_judgeable
-  echo -e "${RED}No $STATUS_CONTEXT commit status on ${ref_sha:0:12} and no sensor-submitted '$SENSOR_GENERATE_NAME' workflow is on record in iad-ci${NC}."
+  echo -e "${RED}No $STATUS_CONTEXT commit status on ${ref_sha:0:12} and no sensor-submitted '${SENSOR_WORKFLOW_NAME_PREFIX}${ref_sha}' workflow is on record in ardenone-cluster ci${NC}."
   echo -e "${RED}✗ Push-CI heartbeat FAILED:${NC} the webhook trigger path has delivered"
   echo -e "nothing the cluster still lists (the listing covers the cluster's"
   echo -e "workflow retention window). Check the Forgejo webhook for this repo,"
   echo -e "then the eventsource and sensor in declarative-config"
-  echo -e "k8s/iad-ci/argo-events/."
+  echo -e "k8s/ardenone-cluster/argo-events/."
   exit 1
 fi
 
@@ -378,5 +361,5 @@ echo "  sensor-submitted workflows on record: $wf_total"
 echo ""
 echo "The push-triggered CI path did not deliver a workflow for the newest push:"
 echo "pushes are landing unvalidated while the README claims push CI. Check the"
-echo "sensor pod and eventbus in declarative-config k8s/iad-ci/argo-events/."
+echo "sensor pod and eventbus in declarative-config k8s/ardenone-cluster/argo-events/."
 exit 1
