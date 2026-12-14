@@ -7,11 +7,11 @@
     "shard_split": 98304,
     "shard_target": 32768
   },
-  "created_at": "2026-12-14T17:02:19.352152016Z",
-  "event_count": 3505,
+  "created_at": "2026-12-14T17:06:34.150072337Z",
+  "event_count": 3508,
   "format": "checkpoint-set-v2",
   "issue_count": 517,
-  "max_local_ingestion_sequence": 3505,
+  "max_local_ingestion_sequence": 3508,
   "profile": "native-v1",
   "receipt_count": 0,
   "redaction_record_count": 0,
@@ -1670,13 +1670,13 @@
       "sha256": "d33383d8f9d28489bacaf5752a28850e1b58fd4a8bfe63ab95bef9bf420f55d0"
     },
     {
-      "byte_length": 77589,
+      "byte_length": 79161,
       "class": "issue",
       "has_oversize_records": false,
-      "path": "set/shard/a850a0b0ad2033a46a1ccbf48eef1a83f08b781d5e1bd3edce17360e31a8e5ca.jsonl",
+      "path": "set/shard/06c9971a58add6d5239d7092aa40c99939ae392799164d85bbbe5d01ba478421.jsonl",
       "prefix": "jedscura-b",
       "record_count": 26,
-      "sha256": "a850a0b0ad2033a46a1ccbf48eef1a83f08b781d5e1bd3edce17360e31a8e5ca"
+      "sha256": "06c9971a58add6d5239d7092aa40c99939ae392799164d85bbbe5d01ba478421"
     },
     {
       "byte_length": 56173,
@@ -1994,11 +1994,11 @@
       "sha256": "5674fbf77bb8761c9108c64e97b31505aaddcccd64fc90b1cba91201c8975b08"
     }
   ],
-  "snapshot_sequence": 3505,
+  "snapshot_sequence": 3508,
   "store_uuid": "08c95b81-8afb-70e3-e6dd-4fe3747f5119",
   "tail": {
-    "byte_length": 45001,
-    "event_count": 105,
+    "byte_length": 46987,
+    "event_count": 108,
     "has_oversize_records": false,
     "origin_range": {
       "first": [
@@ -2007,15 +2007,15 @@
       ],
       "last": [
         "08c95b81-8afb-70e3-e6dd-4fe3747f5119",
-        3505
+        3508
       ]
     },
-    "path": "set/seg/fcc641c6011163c7b902f869c5266a98383d17d74fb688123ca932b4d362d7a4.jsonl",
+    "path": "set/seg/444df7a9b16214d568e3d037d731522913bf2eb2c6d447c1cbae2aa425b4222b.jsonl",
     "sequence_range": [
       3401,
-      3505
+      3508
     ],
-    "sha256": "fcc641c6011163c7b902f869c5266a98383d17d74fb688123ca932b4d362d7a4"
+    "sha256": "444df7a9b16214d568e3d037d731522913bf2eb2c6d447c1cbae2aa425b4222b"
   },
-  "total_record_count": 4386
+  "total_record_count": 4389
 }
