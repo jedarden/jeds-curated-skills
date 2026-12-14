@@ -152,6 +152,9 @@ When installed with `scripts/install-hooks.sh`, the local pre-commit hook runs t
 | `scripts/test-root-scripts.sh` | Root-script contracts, including installer preservation and idempotence, shared-helper execution, settings preservation, and timer lifecycle fixtures. |
 | `scripts/test-script-fixtures.sh` | Deterministic replays of the script fixtures documented in `SELF-TEST.md`, checked against their pinned outputs. |
 
+To run all three by hand, or against a clean extraction of a commit, use
+`scripts/definition-of-done.sh`.
+
 ### Push CI
 
 **Status 2026-12-07:** iad-ci, where `skills-validate` ran, is retired
