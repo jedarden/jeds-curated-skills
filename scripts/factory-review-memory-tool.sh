@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run the host-wide memory-tool check and file one home-workspace bead on
+# Managed by install-review-timers.sh
 # failure. This child deliberately does not read the workspace review list.
+#
+# install-review-timers.sh installs this file verbatim as the service runner
+# (the marker on line 3 is its ownership proof), so the installed copy can be
+# checked for drift with a plain cmp.
 
 set -uo pipefail
 
@@ -13,7 +18,9 @@ if [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+# The service unit's PATH is system-only. memory-tool lives in ~/bin, which is
+# appended so it cannot shadow system commands.
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH:$HOME/bin"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_REPO_ROOT="$(dirname "$SCRIPT_DIR")"
@@ -49,7 +56,21 @@ if [[ $check_rc -eq 0 ]]; then
   exit 0
 fi
 
-echo "memory-tool check failed with exit $check_rc; attempting to file one bead."
+# 126/127 are the shell's "not executable" / "not found": the check never ran,
+# which says nothing about the store and gets its own finding.
+if [[ $check_rc -eq 126 || $check_rc -eq 127 ]]; then
+  outcome="could not run"
+  title="memory-tool check could not run"
+  unique_ref="factory-review:memory-tool-check-could-not-run"
+  action="make memory-tool resolvable and executable under the service PATH"
+  echo "memory-tool check could not run (exit $check_rc: binary missing or not executable); attempting to file one bead."
+else
+  outcome="failed"
+  title="memory-tool check failure"
+  unique_ref="factory-review:memory-tool-check"
+  action="rerun memory-tool check in the selected workspace to investigate"
+  echo "memory-tool check failed with exit $check_rc; attempting to file one bead."
+fi
 
 backend=""
 if [[ -f "$HOME_WORKSPACE/.needle.yaml" ]]; then
@@ -90,9 +111,7 @@ if ! command -v "$bead_cli" >/dev/null 2>&1; then
   exit "$check_rc"
 fi
 
-title="memory-tool check failure"
-description="memory-tool check failed in $HOME_WORKSPACE with exit $check_rc; command: memory-tool check; action: rerun memory-tool check in the selected workspace to investigate; diagnostic output is intentionally omitted to avoid credential disclosure."
-unique_ref="factory-review:memory-tool-check"
+description="memory-tool check $outcome in $HOME_WORKSPACE with exit $check_rc; command: memory-tool check; action: $action; diagnostic output is intentionally omitted to avoid credential disclosure."
 create_rc=0
 bead_output="$(mktemp "${TMPDIR:-/tmp}/factory-review-memory-bead.XXXXXX")" || {
   echo "memory-tool check failed; unable to capture bead identifier." >&2
@@ -157,7 +176,20 @@ else
       --label memory-tool \
       --unique-ref "$unique_ref" >"$bead_output" 2>/dev/null); then
     if bead_id="$(bead_id_from_output)"; then
-      if grep -q '^EXISTING' "$bead_output"; then
+      if grep -q '^EXISTING_CLOSED ' "$bead_output"; then
+        # A closed binding would otherwise mute every later failure.
+        note="$(date -u +%F): memory-tool check $outcome with exit $check_rc; reopened by factory-review-memory-tool."
+        if (cd "$HOME_WORKSPACE" && "$bead_cli" reopen "$bead_id") >/dev/null 2>&1; then
+          echo "Reopened closed memory-tool check bead $bead_id in $HOME_WORKSPACE."
+          if ! (cd "$HOME_WORKSPACE" && "$bead_cli" update "$bead_id" \
+              --append-notes "$note") >/dev/null 2>&1; then
+            echo "Warning: unable to append the failure note to bead $bead_id." >&2
+          fi
+        else
+          create_rc=$?
+          echo "Unable to reopen closed memory-tool check bead $bead_id." >&2
+        fi
+      elif grep -q '^EXISTING ' "$bead_output"; then
         echo "Memory-tool check failure bead $bead_id already exists in $HOME_WORKSPACE; nothing new to file."
       else
         echo "Filed memory-tool check failure bead $bead_id in $HOME_WORKSPACE."

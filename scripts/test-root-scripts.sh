@@ -618,10 +618,14 @@ printf 'bead' >>"${REVIEW_TIMER_BEAD_LOG:?}"
 printf ' %q' "$@" >>"$REVIEW_TIMER_BEAD_LOG"
 printf ' cwd=%q' "${PWD:?}" >>"$REVIEW_TIMER_BEAD_LOG"
 printf '\n' >>"$REVIEW_TIMER_BEAD_LOG"
-if [[ "${1:-}" != create ]]; then
-  exit 2
-fi
-if [[ -e "${REVIEW_TIMER_BEAD_ISSUE:?}" ]]; then
+case "${1:-}" in
+  reopen|update) exit 0 ;;
+  create) ;;
+  *) exit 2 ;;
+esac
+if [[ -n "${REVIEW_TIMER_BEAD_CLOSED:-}" ]]; then
+  printf 'EXISTING_CLOSED fixture-closed-binding\n'
+elif [[ -e "${REVIEW_TIMER_BEAD_ISSUE:?}" ]]; then
   printf 'EXISTING fixture-memory-failure\n'
 else
   printf '1\n' >"$REVIEW_TIMER_BEAD_ISSUE"
@@ -698,6 +702,7 @@ run_review_timer_runner() {
   env HOME="$REVIEW_TIMER_HOME" PATH="$REVIEW_TIMER_PATH" \
     FACTORY_REVIEW_HOME_WORKSPACE="$workspace" \
     REVIEW_TIMER_MODE="$REVIEW_TIMER_MODE" \
+    REVIEW_TIMER_BEAD_CLOSED="${REVIEW_TIMER_BEAD_CLOSED:-}" \
     REVIEW_TIMER_FAILURE_RC=23 \
     REVIEW_TIMER_SYSTEMCTL_LOG="$REVIEW_TIMER_SYSTEMCTL_LOG" \
     REVIEW_TIMER_WORKSPACE="$REVIEW_TIMER_WORKSPACE" \
@@ -978,10 +983,8 @@ test_review_timer_contracts() {
   local memory_runner="$REVIEW_TIMER_HOME/.config/factory-review/factory-review-memory-tool.sh"
   expect_ok "memory-tool child passes bash syntax" bash -n \
     "$REPO_ROOT/scripts/factory-review-memory-tool.sh"
-  assert_review_timer_field "memory runner delegates to the focused memory-tool child" \
-    'factory-review-memory-tool.sh' "$memory_runner"
-  assert_review_timer_field "memory runner extends the command PATH" \
-    'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"' "$memory_runner"
+  expect_ok "installed memory runner is byte-identical to the repo script" cmp -s \
+    "$REPO_ROOT/scripts/factory-review-memory-tool.sh" "$memory_runner"
   expect_ok "memory runner does not contain the workspace loop" \
     test "$(grep -cF -- 'workspaces.txt' "$memory_runner" || true)" = 0
   assert_review_timer_field "workspace child declares the workspace-list input" \
@@ -1325,6 +1328,66 @@ test_review_timer_contracts() {
     test "$(wc -l <"$REVIEW_TIMER_BEAD_ISSUE")" = 1
   expect_ok "repeated failure invokes memory-tool exactly once" test \
     "$(wc -l <"$REVIEW_TIMER_MEMORY_INVOCATIONS")" = 1
+
+  # A closed unique-ref binding must not mute the failure: the bound bead is
+  # reopened with a dated note carrying the exit status.
+  : >"$REVIEW_TIMER_BEAD_LOG"
+  REVIEW_TIMER_BEAD_CLOSED=1
+  capture_review_timer_runner "$REVIEW_TIMER_WORKSPACE"
+  REVIEW_TIMER_BEAD_CLOSED=""
+  assert_review_timer_rc 23 "closed-binding failure preserves failure code"
+  assert_review_timer_output_has "closed binding is reported as reopened" \
+    'Reopened closed memory-tool check bead fixture-closed-binding'
+  assert_review_timer_output_not_has "closed binding is never reported as existing" \
+    'already exists'
+  expect_ok "closed binding is reopened through the backend" grep -qF \
+    -- 'bead reopen fixture-closed-binding' "$REVIEW_TIMER_BEAD_LOG"
+  expect_ok "closed binding receives an appended exit-status note" grep -qE -- \
+    '^bead update fixture-closed-binding --append-notes .*exit.*23' "$REVIEW_TIMER_BEAD_LOG"
+
+  # Under the unit's system-only PATH, memory-tool must resolve from ~/bin; with
+  # no binary at all, the result is "could not run", not a store failure.
+  local unit_path=/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+  local saved_path="$REVIEW_TIMER_PATH"
+  REVIEW_TIMER_PATH="$unit_path"
+  mkdir -p "$REVIEW_TIMER_HOME/bin"
+  mv "$REVIEW_TIMER_HOME/.local/bin/memory-tool" "$REVIEW_TIMER_HOME/bin/memory-tool"
+  expect_ok "memory-tool is absent from the bare unit PATH" \
+    env PATH="$unit_path" bash -c '! command -v memory-tool'
+  : >"$REVIEW_TIMER_MEMORY_INVOCATIONS"
+  capture_review_timer_runner "$REVIEW_TIMER_WORKSPACE"
+  assert_review_timer_rc 23 "memory-tool in ~/bin runs under the unit PATH"
+  expect_ok "~/bin memory-tool is invoked exactly once" test \
+    "$(wc -l <"$REVIEW_TIMER_MEMORY_INVOCATIONS")" = 1
+
+  mv "$REVIEW_TIMER_HOME/bin/memory-tool" "$REVIEW_TIMER_BASE/memory-tool.hidden"
+  : >"$REVIEW_TIMER_BEAD_LOG"
+  rm -f "$REVIEW_TIMER_BEAD_ISSUE"
+  capture_review_timer_runner "$REVIEW_TIMER_WORKSPACE"
+  assert_review_timer_rc 127 "missing memory-tool preserves exit 127"
+  assert_review_timer_output_has "missing memory-tool is reported as could not run" \
+    'memory-tool check could not run (exit 127'
+  assert_review_timer_output_not_has "missing memory-tool is not reported as a store failure" \
+    'memory-tool check failed with exit'
+  expect_ok "missing memory-tool files under its own unique reference" grep -qF -- \
+    '--unique-ref factory-review:memory-tool-check-could-not-run' "$REVIEW_TIMER_BEAD_LOG"
+  mv "$REVIEW_TIMER_BASE/memory-tool.hidden" "$REVIEW_TIMER_HOME/.local/bin/memory-tool"
+  REVIEW_TIMER_PATH="$saved_path"
+
+  # --only migrates a legacy unmarked memory runner and touches no other unit.
+  local other_runner="$REVIEW_TIMER_HOME/.config/factory-review/factory-review-find-stubs.sh"
+  cp "$other_runner" "$REVIEW_TIMER_BASE/other-runner.saved"
+  printf '#!/usr/bin/env bash\n# foreign find-stubs runner\n' >"$other_runner"
+  cp "$other_runner" "$REVIEW_TIMER_BASE/other-runner.foreign"
+  printf '#!/usr/bin/env bash\n# Runner script for factory-review-memory-tool\n# Auto-generated by install-review-timers.sh\nexit 0\n' \
+    >"$memory_runner"
+  expect_exit 0 "--only installs the memory unit over a legacy runner" \
+    run_review_timer_install --only factory-review-memory-tool
+  expect_ok "--only replaces the legacy runner with the repo script" cmp -s \
+    "$REPO_ROOT/scripts/factory-review-memory-tool.sh" "$memory_runner"
+  expect_ok "--only leaves another unit's runner untouched" cmp -s \
+    "$REVIEW_TIMER_BASE/other-runner.foreign" "$other_runner"
+  cp "$REVIEW_TIMER_BASE/other-runner.saved" "$other_runner"
 
   # The legacy backend uses its own create flag spelling and list-based
   # deduplication; it must receive the same failure exactly once.
